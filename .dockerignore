@@ -1,0 +1,18 @@
+.git
+.env
+.env.*
+compose.override.yml
+compose.override.yaml
+compose.local.yml
+compose.local.yaml
+.pytest_cache
+__pycache__
+*.py[cod]
+dist
+logs
+models
+node_modules
+secrets
+# Include the CA policy in restricted build contexts.
+!.security/
+!.security/emudhra-ca-fix.go

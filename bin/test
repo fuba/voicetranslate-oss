@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/.."
+./tests/test_translation_model_persistence.sh
+docker build --file server/Dockerfile --target test -t voicetranslate-server-test .
+docker run --rm -v "$PWD/extension:/extension:ro" voicetranslate-server-test
+docker run --rm -v "$PWD/extension:/extension:ro" -w /extension node:22-alpine npm test
