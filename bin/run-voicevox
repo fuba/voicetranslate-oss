@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+log_pipe="/tmp/voicevox-log-$$"
+rm -f "$log_pipe"
+mkfifo "$log_pipe"
+
+sed -u -E \
+  's#(POST /audio_query\?text=)[^& ]*#\1[REDACTED]#g' \
+  < "$log_pipe" &
+redactor_pid=$!
+
+/opt/voicevox_engine/run "$@" > "$log_pipe" 2>&1 &
+engine_pid=$!
+
+terminate() {
+  kill -TERM "$engine_pid" 2>/dev/null || true
+}
+
+trap terminate INT TERM
+trap 'rm -f "$log_pipe"' EXIT
+
+set +e
+wait "$engine_pid"
+engine_exit=$?
+wait "$redactor_pid" 2>/dev/null
+set -e
+exit "$engine_exit"

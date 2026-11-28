@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/.."
+mkdir -p logs models secrets
+if [ ! -s secrets/access-token ]; then
+  umask 077
+  openssl rand -hex 32 > secrets/access-token
+fi
+docker compose up --build --detach
+docker compose ps

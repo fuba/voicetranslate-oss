@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "VoiceTranslate",
+  "version": "0.2.2",
+  "description": "Translate current-tab audio into local captions and VOICEVOX speech.",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "activeTab",
+    "offscreen",
+    "scripting",
+    "storage",
+    "tabCapture"
+  ],
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src ws://localhost:8765"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "VoiceTranslate"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": [
+        "shared/caption-state.js",
+        "shared/caption-layout.js",
+        "content/content-script.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

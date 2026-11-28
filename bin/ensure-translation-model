@@ -1,0 +1,125 @@
+#!/bin/sh
+set -eu
+
+: "${TRANSLATION_MODEL_URL:?TRANSLATION_MODEL_URL is required}"
+: "${TRANSLATION_MODEL_SHA256:?TRANSLATION_MODEL_SHA256 is required}"
+: "${TRANSLATION_MODEL_TARGET:=/models/Agents-A1-4B-Q8_0.gguf}"
+: "${TRANSLATION_MODEL_SEED:=/seed/Agents-A1-4B-Q8_0.gguf}"
+: "${TRANSLATION_MODEL_MAX_BYTES:=4482404032}"
+
+if [ "${#TRANSLATION_MODEL_SHA256}" -ne 64 ]; then
+  echo "TRANSLATION_MODEL_SHA256 must contain exactly 64 hexadecimal characters" >&2
+  exit 1
+fi
+case "$TRANSLATION_MODEL_SHA256" in
+  *[!0-9a-fA-F]*)
+    echo "TRANSLATION_MODEL_SHA256 must contain exactly 64 hexadecimal characters" >&2
+    exit 1
+    ;;
+esac
+
+allowed_protocol=https
+case "$TRANSLATION_MODEL_URL" in
+  https://*) ;;
+  file://*)
+    if [ "${TRANSLATION_MODEL_ALLOW_FILE_URL:-false}" != "true" ]; then
+      echo "file URLs are allowed only in tests" >&2
+      exit 1
+    fi
+    allowed_protocol=file
+    ;;
+  *)
+    echo "TRANSLATION_MODEL_URL must use HTTPS" >&2
+    exit 1
+    ;;
+esac
+
+temporary_file=
+cleanup() {
+  if [ -n "$temporary_file" ]; then
+    rm -f "$temporary_file"
+  fi
+}
+trap cleanup EXIT HUP INT TERM
+
+is_verified() {
+  [ -f "$1" ] &&
+    printf '%s  %s\n' "$TRANSLATION_MODEL_SHA256" "$1" | sha256sum --check --status
+}
+
+remove_empty_target_directory() {
+  path=$1
+  if [ ! -d "$path" ]; then
+    return
+  fi
+  if ! rmdir "$path"; then
+    echo "model target is a non-empty directory: $path" >&2
+    exit 1
+  fi
+  echo "removed empty directory left at model target: $path"
+}
+
+install_verified_copy() {
+  source_file=$1
+  destination_file=$2
+  destination_dir=$(dirname "$destination_file")
+  mkdir -p "$destination_dir"
+  remove_empty_target_directory "$destination_file"
+  temporary_file=$(mktemp "$destination_file.part.XXXXXX")
+  cp --reflink=auto "$source_file" "$temporary_file"
+  printf '%s  %s\n' "$TRANSLATION_MODEL_SHA256" "$temporary_file" | sha256sum --check --status
+  chmod 0444 "$temporary_file"
+  sync "$temporary_file"
+  mv -f "$temporary_file" "$destination_file"
+  temporary_file=
+  sync "$destination_dir"
+}
+
+remove_empty_target_directory "$TRANSLATION_MODEL_TARGET"
+remove_empty_target_directory "$TRANSLATION_MODEL_SEED"
+
+if is_verified "$TRANSLATION_MODEL_TARGET"; then
+  if ! is_verified "$TRANSLATION_MODEL_SEED"; then
+    echo "backing up verified translation model"
+    install_verified_copy "$TRANSLATION_MODEL_TARGET" "$TRANSLATION_MODEL_SEED"
+  fi
+  echo "translation model is already verified: $TRANSLATION_MODEL_TARGET"
+  exit 0
+fi
+
+if is_verified "$TRANSLATION_MODEL_SEED"; then
+  echo "restoring translation model from verified local backup"
+  install_verified_copy "$TRANSLATION_MODEL_SEED" "$TRANSLATION_MODEL_TARGET"
+  echo "translation model restored and verified: $TRANSLATION_MODEL_TARGET"
+  exit 0
+fi
+
+target_dir=$(dirname "$TRANSLATION_MODEL_TARGET")
+mkdir -p "$target_dir"
+temporary_file=$(mktemp "$TRANSLATION_MODEL_TARGET.part.XXXXXX")
+
+echo "downloading translation model from configured $allowed_protocol source"
+curl \
+  --fail \
+  --location \
+  --proto "=$allowed_protocol" \
+  --proto-redir "=$allowed_protocol" \
+  --connect-timeout 30 \
+  --max-time 1800 \
+  --max-filesize "$TRANSLATION_MODEL_MAX_BYTES" \
+  --retry 5 \
+  --retry-all-errors \
+  --retry-delay 2 \
+  --output "$temporary_file" \
+  "$TRANSLATION_MODEL_URL"
+
+printf '%s  %s\n' "$TRANSLATION_MODEL_SHA256" "$temporary_file" | sha256sum --check --status
+chmod 0444 "$temporary_file"
+sync "$temporary_file"
+mv -f "$temporary_file" "$TRANSLATION_MODEL_TARGET"
+temporary_file=
+sync "$target_dir"
+
+echo "backing up verified translation model"
+install_verified_copy "$TRANSLATION_MODEL_TARGET" "$TRANSLATION_MODEL_SEED"
+echo "translation model installed, backed up, and verified: $TRANSLATION_MODEL_TARGET"

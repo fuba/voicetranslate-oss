@@ -1,0 +1,319 @@
+name: voicetranslate
+
+x-whisper-image: &whisper-image ghcr.io/ggml-org/whisper.cpp:main-vulkan@sha256:d043a0c9a601d57da3e226d08d89bdc3649dbba0247ddd3762f335d7df07169c
+
+services:
+  model-init:
+    image: *whisper-image
+    entrypoint: ["/bin/bash", "-lc"]
+    command:
+      - cd /app && ./models/download-ggml-model.sh large-v3-turbo-q5_0 /models
+    volumes:
+      - ./models:/models
+    restart: "no"
+
+  asr:
+    image: local/voicetranslate-asr-trust:20261023
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: .security/asr.Dockerfile
+      args:
+        SECURITY_BASE_IMAGE: ghcr.io/ggml-org/whisper.cpp:main-vulkan@sha256:d043a0c9a601d57da3e226d08d89bdc3649dbba0247ddd3762f335d7df07169c
+    depends_on:
+      model-init:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/bash", "-lc"]
+    command:
+      - >-
+        exec /app/build/bin/whisper-server
+        --host 0.0.0.0
+        --port 8080
+        --model /models/ggml-large-v3-turbo-q5_0.bin
+        --language auto
+        --threads 4
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    networks:
+      - inference
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    environment:
+      AMD_VULKAN_ICD: RADV
+    volumes:
+      - ./models:/models:ro
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 8
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  translation-model-init:
+    image: *whisper-image
+    entrypoint: ["/bin/sh", "/ensure-translation-model"]
+    environment:
+      TRANSLATION_MODEL_URL: https://huggingface.co/InternScience/Agents-A1-4B-Q8_0-GGUF/resolve/a5d63881e0ca8eee3c0f14663a5fa2a2c55e1b54/Agents-A1-4B-Q8_0.gguf
+      TRANSLATION_MODEL_SHA256: c327f66e820dae550bd230394595071c79f48c88d411b452d013ee4b5999fcea
+      TRANSLATION_MODEL_TARGET: /models/Agents-A1-4B-Q8_0.gguf
+      TRANSLATION_MODEL_SEED: /seed/Agents-A1-4B-Q8_0.gguf
+      TRANSLATION_MODEL_MAX_BYTES: "4482404032"
+    volumes:
+      - ./bin/ensure-translation-model:/ensure-translation-model:ro
+      - ./models:/seed
+      - translation-model:/models
+    networks:
+      - model-download
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    restart: "no"
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 2
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  translator:
+    image: local/voicetranslate-translator-trust:20261023
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: .security/translator.Dockerfile
+      args:
+        SECURITY_BASE_IMAGE: docker.io/kyuz0/amd-strix-halo-toolboxes@sha256:66c9f1e0e280f64883a02834bd6c567854010d1e35a1c21498b392f97b20fd87
+    depends_on:
+      translation-model-init:
+        condition: service_completed_successfully
+    entrypoint: ["/usr/local/bin/llama-server"]
+    command:
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --model
+      - /models/Agents-A1-4B-Q8_0.gguf
+      - --ctx-size
+      - "1024"
+      - --n-predict
+      - "256"
+      - --threads
+      - "4"
+      - --threads-batch
+      - "4"
+      - --batch-size
+      - "128"
+      - --ubatch-size
+      - "128"
+      - --n-gpu-layers
+      - "99"
+      - --parallel
+      - "1"
+      - --cache-type-k
+      - q8_0
+      - --cache-type-v
+      - q8_0
+      - --flash-attn
+      - "on"
+      - --jinja
+      - --no-context-shift
+      - --cache-ram
+      - "0"
+      - --no-cache-prompt
+      - --no-webui
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    group_add:
+      - "${GPU_DEVICE_GID:-993}"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    volumes:
+      - translation-model:/models:ro
+    networks:
+      - inference
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+    pids_limit: 256
+    mem_limit: 10g
+    cpus: 4
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  voicevox:
+    image: local/voicetranslate-voicevox-trust:20261023
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: .security/voicevox.Dockerfile
+      args:
+        SECURITY_BASE_IMAGE: docker.io/voicevox/voicevox_engine@sha256:0434decfca36449b6ade271b5d970e880a875f0806b86acb31830624d2830412
+    entrypoint: ["/bin/sh", "/run-voicevox"]
+    command:
+      - --host
+      - 0.0.0.0
+      - --disable_mutable_api
+      - --cpu_num_threads
+      - "16"
+    user: "1001:1001"
+    networks:
+      - inference
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,uid=1001,gid=1001
+      - /home/user/.local/share/voicevox-engine:size=64m,uid=1001,gid=1001
+    volumes:
+      - ./bin/run-voicevox:/run-voicevox:ro
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:50021/version"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+    pids_limit: 256
+    mem_limit: 4g
+    cpus: 16
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  gateway:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+      target: runtime
+    depends_on:
+      asr:
+        condition: service_healthy
+      translator:
+        condition: service_healthy
+      voicevox:
+        condition: service_healthy
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        set -- uvicorn voicetranslate.app:app
+        --host 0.0.0.0 --port 8765
+        --proxy-headers --forwarded-allow-ips "$${FORWARDED_ALLOW_IPS}"
+        --ws-max-size 65536 --ws-max-queue 4;
+        if [ "$${UVICORN_RELOAD}" = "true" ]; then set -- "$${@}" --reload; fi;
+        exec "$${@}"
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    environment:
+      PYTHONPATH: /app/src
+      ACCESS_TOKEN_FILE: /run/secrets/access-token
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required}
+      ALLOWED_WEBSOCKET_ORIGIN: ${ALLOWED_WEBSOCKET_ORIGIN:-${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required}}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,${FRONTEND_GATEWAY:-172.28.0.1}}
+      UVICORN_RELOAD: ${UVICORN_RELOAD:-false}
+      WHISPER_URL: http://asr:8080/inference
+      TRANSLATION_BASE_URL: http://translator:8080/v1
+      TRANSLATION_MODEL: /models/Agents-A1-4B-Q8_0.gguf
+      VOICEVOX_URL: http://voicevox:50021
+      VOICEVOX_ZUNDAMON_SPEAKER: "3"
+      VOICEVOX_SPEED_SCALE: "1.2"
+      SPEECH_TIMEOUT_SECONDS: "60"
+      INFERENCE_INTERVAL_SECONDS: "0.8"
+      SILENCE_SECONDS: "0.45"
+      MAX_UTTERANCE_SECONDS: "4"
+      CHUNK_OVERLAP_SECONDS: "0.2"
+      MAX_SPEECH_LAG_SECONDS: "8"
+      UPSTREAM_TIMEOUT_SECONDS: "60"
+      PARTIAL_TRANSLATION_TIMEOUT_SECONDS: "1.5"
+      FINAL_TRANSLATION_TIMEOUT_SECONDS: "8"
+    networks:
+      - inference
+      - frontend
+    ports:
+      - "${GATEWAY_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PORT:-8765}:8765"
+    secrets:
+      - access-token
+    volumes:
+      - ./server/src:/app/src:ro
+      - ./extension:/extension:ro
+      - ./docs/api.md:/docs/api.md:ro
+      - ./docs/licensing.md:/docs/licensing.md:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen('http://localhost:8765/healthz', timeout=2)
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+    pids_limit: 256
+    mem_limit: 512m
+    cpus: 4
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+
+secrets:
+  access-token:
+    file: ./secrets/access-token
+
+volumes:
+  translation-model:
+
+networks:
+  inference:
+    internal: true
+  model-download:
+  frontend:
+    ipam:
+      config:
+        - subnet: ${FRONTEND_SUBNET:-172.28.0.0/24}
+          gateway: ${FRONTEND_GATEWAY:-172.28.0.1}
